@@ -866,6 +866,41 @@ button, select, input {
   color: var(--muted);
 }
 
+/* ── Device-code login ── */
+.device-code-box {
+  padding: 20px;
+  border: 1px solid var(--edge);
+  background: var(--panel);
+  max-width: 520px;
+}
+.device-code-msg {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--accent);
+  word-break: break-all;
+  margin: 0 0 12px;
+}
+.device-code-hint {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 0 0 16px;
+}
+.device-code-spinner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+}
+.spinner-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: dot-pulse 1.2s ease-in-out infinite;
+}
+
 /* ── Busy state ── */
 .is-busy {
   opacity: 0.4;

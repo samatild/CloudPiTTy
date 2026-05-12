@@ -8,12 +8,15 @@ from azure.core.exceptions import ClientAuthenticationError
 from azure.identity import (
     AuthenticationRecord,
     AuthenticationRequiredError,
+    DeviceCodeCredential,
     InteractiveBrowserCredential,
     TokenCachePersistenceOptions,
 )
 
 from .config import ARM_SCOPE, AppConfig
 from .storage import PersistentStateStore
+
+_HEADLESS_ERRORS = ("failed to open a browser", "no browser")
 
 
 class AzureAuthError(RuntimeError):
@@ -54,20 +57,56 @@ class AzureAuthService:
         )
         try:
             record = credential.authenticate(scopes=list(self.config.azure_scopes))
-            token = credential.get_token(ARM_SCOPE)
-        except ClientAuthenticationError as exc:
+        except (ClientAuthenticationError, Exception) as exc:
             self.logger.exception("Interactive Azure browser sign-in failed")
             raise AzureAuthError(str(exc)) from exc
 
+        return self._finish_auth(credential, record)
+
+    def _authenticate_device_code(self) -> AuthenticatedUser:
+        cache_options = TokenCachePersistenceOptions(
+            name="cloudpitty",
+            allow_unencrypted_storage=True,
+        )
+        dc_kwargs: dict[str, object] = {
+            "cache_persistence_options": cache_options,
+            "additionally_allowed_tenants": ["*"],
+            "tenant_id": self.config.azure_tenant_id,
+        }
+        if self.config.azure_client_id:
+            dc_kwargs["client_id"] = self.config.azure_client_id
+
+        # Store the last device-code message so the UI can show it
+        self._last_device_code_message: str | None = None
+
+        def _prompt_callback(verification_uri: str, user_code: str, expires_on: object) -> None:
+            msg = f"To sign in, visit {verification_uri} and enter code {user_code}"
+            self._last_device_code_message = msg
+            self.logger.warning("DEVICE CODE AUTH: %s", msg)
+            print(f"\n{'='*60}\n  CLOUDPITTY DEVICE CODE SIGN-IN\n  {msg}\n{'='*60}\n", flush=True)
+
+        dc_kwargs["prompt_callback"] = _prompt_callback
+        credential = DeviceCodeCredential(**dc_kwargs)
+
+        try:
+            record = credential.authenticate(scopes=list(self.config.azure_scopes))
+        except ClientAuthenticationError as exc:
+            self.logger.exception("Device-code Azure sign-in failed")
+            raise AzureAuthError(str(exc)) from exc
+
+        return self._finish_auth(credential, record)
+
+    def _finish_auth(self, credential: object, record: AuthenticationRecord) -> AuthenticatedUser:
+        token = credential.get_token(ARM_SCOPE)
         self.logger.info(
-            "Azure browser sign-in completed for username=%s tenant=%s token_expires_on=%s",
+            "Azure sign-in completed for username=%s tenant=%s token_expires_on=%s",
             record.username,
             record.tenant_id,
             token.expires_on,
         )
         if not token.token or not token.expires_on:
             self.logger.error(
-                "Interactive Azure sign-in finished without a usable ARM access token for username=%s",
+                "Azure sign-in finished without a usable ARM access token for username=%s",
                 record.username,
             )
             raise AzureAuthError(

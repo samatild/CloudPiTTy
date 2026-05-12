@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}CloudPitty | Sign in{% endblock %}
+{% block content %}
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <p class="eyebrow">// authentication</p>
+        <h2>Device Code Sign-In</h2>
+      </div>
+    </div>
+
+    <div class="device-code-box" id="device-code-box">
+      {% if device_code_message %}
+        <p class="device-code-msg" id="device-code-msg">{{ device_code_message }}</p>
+      {% else %}
+        <p class="device-code-msg" id="device-code-msg">Generating device code — please wait...</p>
+      {% endif %}
+      <p class="device-code-hint">Complete the sign-in in your browser, then this page will redirect automatically.</p>
+      <div class="device-code-spinner" id="device-code-spinner">
+        <span class="spinner-dot"></span>
+        <span>Waiting for authentication...</span>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    (function () {
+      const attemptId = {{ attempt_id | tojson }};
+      const msgEl = document.getElementById("device-code-msg");
+      const spinnerEl = document.getElementById("device-code-spinner");
+
+      const poll = setInterval(async () => {
+        try {
+          const resp = await fetch(`/api/auth/login/${encodeURIComponent(attemptId)}/status`);
+          const data = await resp.json();
+
+          if (data.message && msgEl) {
+            msgEl.textContent = data.message;
+          }
+
+          if (data.status === "succeeded") {
+            clearInterval(poll);
+            spinnerEl.innerHTML = '<span style="color:var(--ok)">✓ Signed in — redirecting...</span>';
+            window.location.href = data.redirect;
+          } else if (data.status === "failed" || data.status === "expired") {
+            clearInterval(poll);
+            spinnerEl.innerHTML = `<span style="color:var(--danger)">✕ ${data.error || "Login expired"}</span>`;
+          }
+        } catch { /* retry on next tick */ }
+      }, 2000);
+    })();
+  </script>
+{% endblock %}

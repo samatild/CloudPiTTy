@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+import uuid
 from http import HTTPStatus
 from typing import Any
 
@@ -22,6 +24,9 @@ from .config import AppConfig
 from .storage import PersistentStateStore
 
 bp = Blueprint("main", __name__)
+
+# In-memory store for background login attempts
+_login_attempts: dict[str, dict] = {}
 
 
 def _runtime() -> AppConfig:
@@ -115,9 +120,43 @@ def pwa_manifest() -> Response:
 @bp.get("/auth/login")
 def login() -> Response:
     current_app.logger.info("CloudPitty login requested")
+
+    # Try browser-based login first (works on desktop/local Docker)
+    auth = _auth()
     try:
-        user = _auth().authenticate_interactively()
-    except AzureAuthError as exc:
+        credential = auth._build_credential(interactive=True)
+        record = credential.authenticate(scopes=list(auth.config.azure_scopes))
+        user = auth._finish_auth(credential, record)
+    except Exception as exc:
+        # If browser fails (headless/container), start device-code flow in background
+        if any(msg in str(exc).lower() for msg in ("failed to open a browser", "no browser")):
+            current_app.logger.warning("No browser — starting background device-code login")
+            attempt_id = str(uuid.uuid4())
+            _login_attempts[attempt_id] = {"status": "pending", "message": None, "user": None, "error": None}
+
+            def _run_device_code(app_obj: Any) -> None:
+                with app_obj.app_context():
+                    try:
+                        user = auth._authenticate_device_code()
+                        _login_attempts[attempt_id]["user"] = {
+                            "username": user.username,
+                            "display_name": user.display_name,
+                        }
+                        _login_attempts[attempt_id]["status"] = "succeeded"
+                    except AzureAuthError as dc_exc:
+                        _login_attempts[attempt_id]["error"] = str(dc_exc)
+                        _login_attempts[attempt_id]["status"] = "failed"
+
+            t = threading.Thread(target=_run_device_code, args=(current_app._get_current_object(),), daemon=True)
+            t.start()
+
+            # Wait briefly for the device-code prompt to be generated
+            t.join(timeout=5)
+            device_msg = getattr(auth, "_last_device_code_message", None)
+            _login_attempts[attempt_id]["message"] = device_msg
+
+            return redirect(url_for("main.login_wait", attempt_id=attempt_id))
+
         current_app.logger.warning("CloudPitty login failed: %s", exc)
         flash(str(exc), "error")
         return redirect(url_for("main.index"))
@@ -129,6 +168,43 @@ def login() -> Response:
     current_app.logger.info("CloudPitty login succeeded for username=%s", user.username)
     flash(f"Signed in as {user.display_name}.", "success")
     return redirect(url_for("main.scope"))
+
+
+@bp.get("/auth/login/wait/<attempt_id>")
+def login_wait(attempt_id: str) -> str | Response:
+    attempt = _login_attempts.get(attempt_id)
+    if not attempt:
+        flash("Login session expired.", "error")
+        return redirect(url_for("main.index"))
+    return render_template("login_wait.html", attempt_id=attempt_id, device_code_message=attempt.get("message"))
+
+
+@bp.get("/api/auth/login/<attempt_id>/status")
+def login_status(attempt_id: str) -> Response:
+    attempt = _login_attempts.get(attempt_id)
+    if not attempt:
+        return jsonify({"status": "expired"}), HTTPStatus.NOT_FOUND
+
+    # Refresh device-code message if it arrived after redirect
+    if not attempt.get("message"):
+        auth = _auth()
+        msg = getattr(auth, "_last_device_code_message", None)
+        if msg:
+            attempt["message"] = msg
+
+    if attempt["status"] == "succeeded":
+        user_data = attempt["user"]
+        session["user"] = user_data
+        flash(f"Signed in as {user_data['display_name']}.", "success")
+        _login_attempts.pop(attempt_id, None)
+        return jsonify({"status": "succeeded", "redirect": url_for("main.scope")})
+
+    if attempt["status"] == "failed":
+        error = attempt.get("error", "Unknown error")
+        _login_attempts.pop(attempt_id, None)
+        return jsonify({"status": "failed", "error": error})
+
+    return jsonify({"status": "pending", "message": attempt.get("message")})
 
 
 @bp.post("/auth/logout")
