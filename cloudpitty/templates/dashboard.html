@@ -9,7 +9,7 @@
         <p class="panel-subtitle">sub: {{ subscription_id }}{% if tenant_id %} · tenant: {{ tenant_id }}{% endif %}</p>
       </div>
       <div class="toolbar">
-        <button type="button" class="secondary-button" id="create-vm-btn">+ Create VM</button>
+        <button type="button" class="create-vm-button" id="create-vm-btn">+ Create VM</button>
         <button type="button" class="secondary-button" id="toggle-edit-mode">⚙ Edit</button>
         <button
           type="button"
@@ -59,7 +59,12 @@
           <article class="vm-card{% if loop.index > 8 %} vm-hidden{% endif %}" data-vm-name="{{ vm.name }}" data-vm-index="{{ loop.index0 }}" data-vm-rg="{{ vm.resource_group }}">
             <div class="vm-card-header">
               <div>
-                <p class="vm-name">{{ vm.name }}</p>
+                <p class="vm-name">
+                  {% if vm.os_type and vm.os_type.lower() in ['linux', 'windows'] %}
+                    <img src="{{ url_for('static', filename='icons/' ~ vm.os_type.lower() ~ '.png') }}" alt="{{ vm.os_type }}" class="vm-os-icon" title="{{ vm.os_type }}">
+                  {% endif %}
+                  {{ vm.name }}
+                </p>
                 <p class="vm-meta">{{ vm.location }} · {{ vm.vm_size }} · {{ vm.provisioning_state }}</p>
               </div>
               <div class="vm-card-controls">

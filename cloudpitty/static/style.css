@@ -473,6 +473,30 @@ button, select, input {
   transform: scale(0.96);
 }
 
+/* ── Create VM button — distinct accent ── */
+.create-vm-button {
+  clip-path: var(--clip-corner-sm);
+  border: 1px solid var(--ok-dim);
+  padding: 5px 12px;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 600;
+  color: var(--ok);
+  background: linear-gradient(180deg, #1a2412, #0b0e08);
+  transition: border-color 150ms, text-shadow 150ms, box-shadow 150ms;
+}
+.create-vm-button:hover {
+  border-color: var(--ok);
+  text-shadow: 0 0 8px var(--ok-dim);
+  box-shadow: 0 0 12px rgba(91, 154, 60, 0.15);
+}
+.create-vm-button:active {
+  transform: scale(0.96);
+}
+
 /* ── Panel ── */
 .panel {
   padding: 8px 10px;
@@ -601,6 +625,8 @@ button, select, input {
   min-width: 0;
   flex: 1;
 }
+
+.vm-name {
   margin: 0;
   font-family: var(--font-display);
   font-size: 12px;
@@ -610,6 +636,18 @@ button, select, input {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.vm-os-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  vertical-align: middle;
+  opacity: 0.85;
+  filter: brightness(1.1);
 }
 
 .vm-meta {
@@ -786,6 +824,24 @@ button, select, input {
   border: 1px solid var(--edge);
   clip-path: var(--clip-corner-sm);
   font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.flash-dismiss {
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 14px;
+  cursor: pointer;
+  padding: 0 4px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.flash-dismiss:hover {
+  color: var(--text);
 }
 
 .flash-success {
@@ -977,14 +1033,16 @@ button, select, input {
   text-align: center;
   font-family: var(--font-mono);
   font-size: 12px;
-  padding: 6px 12px;
-  background: rgba(5, 4, 3, 0.92);
-  border-top: 1px solid var(--edge);
+  font-weight: 600;
+  padding: 8px 12px;
+  background: linear-gradient(180deg, #1a1708 0%, #0f0e08 100%);
+  border-top: 2px solid var(--accent);
+  box-shadow: 0 -4px 20px rgba(212, 148, 0, 0.15);
   color: var(--accent);
   opacity: 0;
   transform: translateY(100%);
   transition: opacity 0.3s, transform 0.3s;
-  z-index: 100;
+  z-index: 10001;
   pointer-events: none;
 }
 .status-footer-visible {
@@ -995,6 +1053,8 @@ button, select, input {
 .status-footer-error {
   color: var(--danger);
   border-top-color: var(--danger);
+  background: linear-gradient(180deg, #1a0a08 0%, #0f0804 100%);
+  box-shadow: 0 -4px 20px rgba(192, 57, 43, 0.15);
 }
 
 /* ── Edit mode (VM visibility) ── */
@@ -1042,7 +1102,6 @@ button, select, input {
   gap: 6px;
   flex-shrink: 0;
 }
-}
 
 /* ═══════════════════════════════════════════════════════
    Modal & Deployment Tracker Styles
@@ -1055,7 +1114,7 @@ button, select, input {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1000;
+  z-index: 10000;
   animation: modal-fade-in 0.2s ease-out;
 }
 
@@ -1075,6 +1134,8 @@ button, select, input {
   max-height: 90vh;
   overflow-y: auto;
   padding: 0;
+  position: relative;
+  z-index: 1001;
 }
 
 .modal-header {
@@ -1156,6 +1217,110 @@ button, select, input {
   cursor: pointer;
 }
 
+.modal-scope-bar {
+  display: flex;
+  gap: 6px;
+  padding: 4px 0;
+}
+.scope-tag {
+  font-size: 10px;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--edge);
+  padding: 2px 8px;
+  letter-spacing: 0.05em;
+  font-family: var(--font-mono);
+}
+
+.modal-field-row {
+  display: flex;
+  gap: 10px;
+}
+.modal-field-grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.modal-readonly {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* ── Advanced options toggle ── */
+.modal-advanced-toggle {
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  padding: 4px 0;
+  text-align: left;
+  transition: text-shadow 150ms;
+}
+.modal-advanced-toggle:hover {
+  text-shadow: 0 0 6px var(--accent-dim);
+}
+
+.modal-advanced-panel {
+  border-top: 1px solid var(--edge);
+  padding-top: 10px;
+}
+
+/* ── Data disk rows ── */
+.disk-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.disk-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.disk-row select {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--edge);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 4px 6px;
+  clip-path: var(--clip-corner-sm);
+}
+.disk-row select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 6px var(--accent-dim);
+}
+
+.disk-remove-btn {
+  background: none;
+  border: 1px solid var(--edge);
+  color: var(--muted);
+  font-size: 12px;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.disk-remove-btn:hover {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.disk-add-btn {
+  font-size: 11px;
+  padding: 3px 10px;
+}
+
 .modal-footer {
   display: flex;
   gap: 8px;
@@ -1195,9 +1360,9 @@ button, select, input {
   padding: 6px 12px;
   font-size: 12px;
   color: var(--text);
-  clip-path: var(--clip-corner-sm);
+  border-radius: 4px;
   cursor: pointer;
-  z-index: 900;
+  z-index: 10002;
   animation: modal-fade-in 0.3s ease-out;
   transition: border-color 300ms;
 }
@@ -1234,6 +1399,23 @@ button, select, input {
 
 .deploy-tracker-label {
   white-space: nowrap;
+  cursor: pointer;
+}
+
+.deploy-tracker-dismiss {
+  background: none;
+  border: 1px solid var(--muted);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 5px;
+  margin-left: 6px;
+  border-radius: 3px;
+}
+.deploy-tracker-dismiss:hover {
+  color: var(--danger);
+  border-color: var(--danger);
 }
 
 /* ── Deploy detail overlay ── */

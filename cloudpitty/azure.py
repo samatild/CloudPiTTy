@@ -41,6 +41,48 @@ VM_SKU_CATALOG = [
     {"label": "F4s v2 (4 vCPU, 8 GiB)", "value": "Standard_F4s_v2"},
 ]
 
+DISK_TIER_CATALOG = {
+    "Standard_LRS": {
+        "label": "Standard HDD",
+        "skus": [
+            {"label": "S4 — 32 GiB", "value": "S4", "size_gb": 32},
+            {"label": "S6 — 64 GiB", "value": "S6", "size_gb": 64},
+            {"label": "S10 — 128 GiB", "value": "S10", "size_gb": 128},
+            {"label": "S15 — 256 GiB", "value": "S15", "size_gb": 256},
+            {"label": "S20 — 512 GiB", "value": "S20", "size_gb": 512},
+            {"label": "S30 — 1024 GiB", "value": "S30", "size_gb": 1024},
+            {"label": "S40 — 2048 GiB", "value": "S40", "size_gb": 2048},
+            {"label": "S50 — 4096 GiB", "value": "S50", "size_gb": 4096},
+        ],
+    },
+    "StandardSSD_LRS": {
+        "label": "Standard SSD",
+        "skus": [
+            {"label": "E4 — 32 GiB", "value": "E4", "size_gb": 32},
+            {"label": "E6 — 64 GiB", "value": "E6", "size_gb": 64},
+            {"label": "E10 — 128 GiB", "value": "E10", "size_gb": 128},
+            {"label": "E15 — 256 GiB", "value": "E15", "size_gb": 256},
+            {"label": "E20 — 512 GiB", "value": "E20", "size_gb": 512},
+            {"label": "E30 — 1024 GiB", "value": "E30", "size_gb": 1024},
+            {"label": "E40 — 2048 GiB", "value": "E40", "size_gb": 2048},
+            {"label": "E50 — 4096 GiB", "value": "E50", "size_gb": 4096},
+        ],
+    },
+    "Premium_LRS": {
+        "label": "Premium SSD",
+        "skus": [
+            {"label": "P4 — 32 GiB", "value": "P4", "size_gb": 32},
+            {"label": "P6 — 64 GiB", "value": "P6", "size_gb": 64},
+            {"label": "P10 — 128 GiB", "value": "P10", "size_gb": 128},
+            {"label": "P15 — 256 GiB", "value": "P15", "size_gb": 256},
+            {"label": "P20 — 512 GiB", "value": "P20", "size_gb": 512},
+            {"label": "P30 — 1024 GiB", "value": "P30", "size_gb": 1024},
+            {"label": "P40 — 2048 GiB", "value": "P40", "size_gb": 2048},
+            {"label": "P50 — 4096 GiB", "value": "P50", "size_gb": 4096},
+        ],
+    },
+}
+
 
 class AzureOperationError(RuntimeError):
     pass
@@ -194,17 +236,26 @@ class AzureResourceService:
         return rg.location or "eastus"
 
     def list_vnets_and_subnets(
-        self, subscription_id: str, resource_group: str, tenant_id: str | None = None
+        self, subscription_id: str, resource_group: str | None = None, tenant_id: str | None = None
     ) -> list[dict[str, Any]]:
         credential = self.auth_service.get_sdk_credential(tenant_id=tenant_id)
         network = NetworkManagementClient(credential, subscription_id)
         results: list[dict[str, Any]] = []
-        for vnet in network.virtual_networks.list(resource_group):
+        if resource_group:
+            vnet_iter = network.virtual_networks.list(resource_group)
+        else:
+            vnet_iter = network.virtual_networks.list_all()
+        for vnet in vnet_iter:
             subnets = []
             if vnet.subnets:
                 for subnet in vnet.subnets:
                     subnets.append({"name": subnet.name, "id": subnet.id})
-            results.append({"name": vnet.name, "subnets": subnets})
+            vnet_rg = ""
+            if vnet.id:
+                m = _RESOURCE_ID_RE.search(vnet.id)
+                if m:
+                    vnet_rg = m.group("rg")
+            results.append({"name": vnet.name, "resource_group": vnet_rg, "location": vnet.location or "", "subnets": subnets})
         return results
 
     def create_vm(
@@ -221,6 +272,7 @@ class AzureResourceService:
         admin_username: str,
         admin_password: str,
         vm_generation: str,
+        data_disks: list[dict] | None = None,
     ) -> str:
         deploy_id = str(uuid.uuid4())
         self._deployments[deploy_id] = {
@@ -238,7 +290,7 @@ class AzureResourceService:
             args=(
                 deploy_id, tenant_id, subscription_id, resource_group,
                 location, vm_name, vm_size, image, subnet_id, public_ip,
-                admin_username, admin_password, vm_generation,
+                admin_username, admin_password, vm_generation, data_disks or [],
             ),
             daemon=True,
         )
@@ -260,6 +312,7 @@ class AzureResourceService:
         admin_username: str,
         admin_password: str,
         vm_generation: str,
+        data_disks: list[dict],
     ) -> None:
         try:
             credential = self.auth_service.get_sdk_credential(tenant_id=tenant_id)
@@ -336,12 +389,39 @@ class AzureResourceService:
                         "create_option": "FromImage",
                         "managed_disk": {"storage_account_type": "StandardSSD_LRS"},
                     },
+                    "data_disks": [],
                 },
                 "os_profile": os_profile,
                 "network_profile": {
                     "network_interfaces": [{"id": nic_result.id, "properties": {"primary": True}}],
                 },
             }
+
+            if data_disks:
+                self._deployments[deploy_id]["status"] = "provisioning_disks"
+                self._deployments[deploy_id]["message"] = f"Creating {len(data_disks)} data disk(s)..."
+                compute_client_disks = ComputeManagementClient(credential, subscription_id)
+                for idx, disk_spec in enumerate(data_disks):
+                    disk_name = f"{vm_name}-datadisk-{idx}"
+                    disk_tier = disk_spec.get("tier", "StandardSSD_LRS")
+                    disk_size = disk_spec.get("size_gb", 128)
+                    disk_poller = compute_client_disks.disks.begin_create_or_update(
+                        resource_group,
+                        disk_name,
+                        {
+                            "location": location,
+                            "sku": {"name": disk_tier},
+                            "creation_data": {"create_option": "Empty"},
+                            "disk_size_gb": disk_size,
+                        },
+                    )
+                    disk_result = disk_poller.result()
+                    vm_params["storage_profile"]["data_disks"].append({
+                        "lun": idx,
+                        "name": disk_name,
+                        "create_option": "Attach",
+                        "managed_disk": {"id": disk_result.id},
+                    })
 
             vm_poller = compute_client.virtual_machines.begin_create_or_update(
                 resource_group, vm_name, vm_params

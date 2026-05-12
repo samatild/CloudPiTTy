@@ -36,10 +36,14 @@ function renderVmCard(vm, tenantId) {
     : "—";
   const url = `/api/vms/${encodeURIComponent(vm.name)}/actions`;
 
+  const osIcon = ["linux", "windows"].includes((vm.os_type || "").toLowerCase())
+    ? `<img src="/static/icons/${vm.os_type.toLowerCase()}.png" alt="${_esc(vm.os_type)}" class="vm-os-icon" title="${_esc(vm.os_type)}">`
+    : "";
+
   return `<article class="vm-card" data-vm-name="${_esc(vm.name)}" data-vm-rg="${_esc(vm.resource_group)}">
     <div class="vm-card-header">
       <div>
-        <p class="vm-name">${_esc(vm.name)}</p>
+        <p class="vm-name">${osIcon}${_esc(vm.name)}</p>
         <p class="vm-meta">${_esc(vm.location)} · ${_esc(vm.vm_size)} · ${_esc(vm.provisioning_state)}</p>
       </div>
       <div class="vm-card-controls">
@@ -333,6 +337,7 @@ function initCreateVm() {
 async function openCreateVmModal() {
   let options;
   try {
+    setNotice("Loading deployment options...");
     const resp = await fetch("/api/vm-create/options", { headers: { "X-CSRF-Token": csrfToken() } });
     options = await resp.json();
     if (!resp.ok) throw new Error(options.error || "Failed to load options.");
@@ -343,12 +348,43 @@ async function openCreateVmModal() {
 
   const imageOptions = options.images.map((img, i) => `<option value="${i}">${_esc(img.label)}</option>`).join("");
   const skuOptions = options.skus.map(s => `<option value="${_esc(s.value)}">${_esc(s.label)}</option>`).join("");
-  let subnetOptions = "";
-  options.vnets.forEach(vnet => {
-    vnet.subnets.forEach(subnet => {
-      subnetOptions += `<option value="${_esc(subnet.id)}">${_esc(vnet.name)} / ${_esc(subnet.name)}</option>`;
+  const rgOptions = options.resource_groups.map(rg =>
+    `<option value="${_esc(rg.name)}" data-location="${_esc(rg.location)}"${rg.name === options.scope.resource_group ? " selected" : ""}>${_esc(rg.name)} (${_esc(rg.location)})</option>`
+  ).join("");
+
+  function buildSubnetOptions(vnets, selectedRegion, selectedRg) {
+    const sameRg = [];
+    const sameRegion = [];
+    const region = (selectedRegion || "").toLowerCase().replace(/\s+/g, "");
+    const rg = (selectedRg || "").toLowerCase();
+    vnets.forEach(vnet => {
+      const vLoc = (vnet.location || "").toLowerCase().replace(/\s+/g, "");
+      const vRg = (vnet.resource_group || "").toLowerCase();
+      const inRegion = region && vLoc === region;
+      const inRg = rg && vRg === rg;
+      if (!inRegion && !inRg) return;
+      vnet.subnets.forEach(subnet => {
+        const entry = { id: subnet.id, label: `${vnet.name} / ${subnet.name}`, rg: vnet.resource_group };
+        if (inRg) {
+          sameRg.push(entry);
+        } else {
+          sameRegion.push(entry);
+        }
+      });
     });
-  });
+    let html = "";
+    if (sameRg.length) {
+      html += `<optgroup label="Same RG (${_esc(selectedRg)})">`;
+      sameRg.forEach(s => { html += `<option value="${_esc(s.id)}">${_esc(s.label)}</option>`; });
+      html += "</optgroup>";
+    }
+    if (sameRegion.length) {
+      html += `<optgroup label="Same region, other RGs">`;
+      sameRegion.forEach(s => { html += `<option value="${_esc(s.id)}">${_esc(s.label)} [${_esc(s.rg)}]</option>`; });
+      html += "</optgroup>";
+    }
+    return html || '<option value="">No VNets available in this region</option>';
+  }
 
   const overlay = document.createElement("div");
   overlay.className = "modal-overlay";
@@ -359,17 +395,33 @@ async function openCreateVmModal() {
         <button type="button" class="modal-close">✕</button>
       </div>
       <div class="modal-body">
+        <div class="modal-scope-bar">
+          <span class="scope-tag">⬡ ${_esc(options.scope.tenant_id.substring(0, 8))}…</span>
+          <span class="scope-tag">☰ ${_esc(options.scope.subscription_id.substring(0, 8))}…</span>
+        </div>
+        <div class="modal-field-row">
+          <div class="modal-field modal-field-grow">
+            <label class="eyebrow">Resource Group</label>
+            <select id="cvm-rg">${rgOptions}</select>
+          </div>
+          <div class="modal-field">
+            <label class="eyebrow">Region</label>
+            <input type="text" id="cvm-region" value="${_esc(options.location)}" readonly class="modal-readonly">
+          </div>
+        </div>
         <div class="modal-field">
           <label class="eyebrow">VM Name</label>
           <input type="text" id="cvm-name" required placeholder="my-vm-01">
         </div>
-        <div class="modal-field">
-          <label class="eyebrow">VM Size</label>
-          <select id="cvm-size">${skuOptions}</select>
-        </div>
-        <div class="modal-field">
-          <label class="eyebrow">VM Generation</label>
-          <select id="cvm-gen"><option value="V2" selected>V2</option><option value="V1">V1</option></select>
+        <div class="modal-field-row">
+          <div class="modal-field modal-field-grow">
+            <label class="eyebrow">VM Size</label>
+            <select id="cvm-size">${skuOptions}</select>
+          </div>
+          <div class="modal-field">
+            <label class="eyebrow">Generation</label>
+            <select id="cvm-gen"><option value="V2" selected>V2</option><option value="V1">V1</option></select>
+          </div>
         </div>
         <div class="modal-field">
           <label class="eyebrow">OS Image</label>
@@ -377,18 +429,28 @@ async function openCreateVmModal() {
         </div>
         <div class="modal-field">
           <label class="eyebrow">VNet / Subnet</label>
-          <select id="cvm-subnet">${subnetOptions || '<option value="">No VNets available</option>'}</select>
+          <select id="cvm-subnet">${buildSubnetOptions(options.vnets, options.location, options.scope.resource_group)}</select>
         </div>
         <div class="modal-field modal-field-inline">
-          <label class="eyebrow"><input type="checkbox" id="cvm-pip"> Public IP</label>
+          <label class="eyebrow"><input type="checkbox" id="cvm-pip"> Assign Public IP</label>
         </div>
-        <div class="modal-field">
-          <label class="eyebrow">Admin Username</label>
-          <input type="text" id="cvm-user" value="azureuser">
+        <div class="modal-field-row">
+          <div class="modal-field modal-field-grow">
+            <label class="eyebrow">Admin Username</label>
+            <input type="text" id="cvm-user" value="azureuser">
+          </div>
+          <div class="modal-field modal-field-grow">
+            <label class="eyebrow">Admin Password</label>
+            <input type="password" id="cvm-pass" required placeholder="Min 12 characters" minlength="12">
+          </div>
         </div>
-        <div class="modal-field">
-          <label class="eyebrow">Admin Password</label>
-          <input type="password" id="cvm-pass" required placeholder="Min 12 characters" minlength="12">
+        <button type="button" class="modal-advanced-toggle" id="cvm-adv-toggle">▸ Advanced options</button>
+        <div class="modal-advanced-panel" id="cvm-adv-panel" style="display:none">
+          <div class="modal-field">
+            <label class="eyebrow">Data Disks</label>
+            <div class="disk-list" id="cvm-disk-list"></div>
+            <button type="button" class="secondary-button disk-add-btn" id="cvm-add-disk">+ Add disk</button>
+          </div>
         </div>
       </div>
       <div class="modal-footer">
@@ -398,6 +460,62 @@ async function openCreateVmModal() {
     </div>`;
 
   document.body.appendChild(overlay);
+
+  /* Advanced options toggle */
+  const advToggle = overlay.querySelector("#cvm-adv-toggle");
+  const advPanel = overlay.querySelector("#cvm-adv-panel");
+  advToggle.addEventListener("click", () => {
+    const open = advPanel.style.display !== "none";
+    advPanel.style.display = open ? "none" : "";
+    advToggle.textContent = open ? "▸ Advanced options" : "▾ Advanced options";
+  });
+
+  /* Data disk management */
+  const diskTiers = options.disk_tiers;
+  const diskList = overlay.querySelector("#cvm-disk-list");
+  let diskCounter = 0;
+
+  function buildTierOptions() {
+    return Object.entries(diskTiers).map(([key, val]) =>
+      `<option value="${_esc(key)}"${key === "StandardSSD_LRS" ? " selected" : ""}>${_esc(val.label)}</option>`
+    ).join("");
+  }
+
+  function buildSkuOptions(tierKey) {
+    const tier = diskTiers[tierKey];
+    if (!tier) return "";
+    return tier.skus.map(s =>
+      `<option value="${s.size_gb}" data-sku="${_esc(s.value)}">${_esc(s.label)}</option>`
+    ).join("");
+  }
+
+  function addDiskRow() {
+    const idx = diskCounter++;
+    const row = document.createElement("div");
+    row.className = "disk-row";
+    row.dataset.diskIdx = idx;
+    row.innerHTML = `
+      <select class="disk-tier" data-idx="${idx}">${buildTierOptions()}</select>
+      <select class="disk-sku" data-idx="${idx}">${buildSkuOptions("StandardSSD_LRS")}</select>
+      <button type="button" class="disk-remove-btn" data-idx="${idx}">✕</button>`;
+    diskList.appendChild(row);
+
+    row.querySelector(".disk-tier").addEventListener("change", (e) => {
+      const skuSel = row.querySelector(".disk-sku");
+      skuSel.innerHTML = buildSkuOptions(e.target.value);
+    });
+    row.querySelector(".disk-remove-btn").addEventListener("click", () => row.remove());
+  }
+
+  overlay.querySelector("#cvm-add-disk").addEventListener("click", addDiskRow);
+
+  /* Update region + VNet/Subnet when RG changes */
+  const rgSelect = overlay.querySelector("#cvm-rg");
+  rgSelect.addEventListener("change", () => {
+    const sel = rgSelect.options[rgSelect.selectedIndex];
+    overlay.querySelector("#cvm-region").value = sel.dataset.location || "";
+    overlay.querySelector("#cvm-subnet").innerHTML = buildSubnetOptions(options.vnets, sel.dataset.location || "", rgSelect.value);
+  });
 
   overlay.querySelector(".modal-close").addEventListener("click", () => overlay.remove());
   overlay.querySelector("#cvm-cancel").addEventListener("click", () => overlay.remove());
@@ -412,13 +530,27 @@ async function openCreateVmModal() {
     const wantPip = overlay.querySelector("#cvm-pip").checked;
     const adminUser = overlay.querySelector("#cvm-user").value.trim();
     const adminPass = overlay.querySelector("#cvm-pass").value;
+    const targetRg = overlay.querySelector("#cvm-rg").value;
 
     if (!vmName) { setNotice("VM name is required.", true); return; }
+    const vmNameRe = /^[a-zA-Z0-9][\w.\-]{0,78}[\w]$/;
+    if (!vmNameRe.test(vmName)) {
+      setNotice("VM name must be 2–80 chars, start with a letter/digit, end with a letter/digit/underscore, and contain only letters, digits, '.', '-', or '_'.", true);
+      return;
+    }
     if (!subnetId) { setNotice("Subnet selection is required.", true); return; }
     if (!adminPass || adminPass.length < 12) { setNotice("Password must be at least 12 characters.", true); return; }
 
+    const disks = [];
+    overlay.querySelectorAll(".disk-row").forEach(row => {
+      const tier = row.querySelector(".disk-tier").value;
+      const skuSel = row.querySelector(".disk-sku");
+      const sizeGb = parseInt(skuSel.value, 10);
+      if (tier && sizeGb) disks.push({ tier, size_gb: sizeGb });
+    });
+
     overlay.remove();
-    startVmDeploy({ vm_name: vmName, vm_size: vmSize, vm_generation: vmGen, image_index: imageIndex, subnet_id: subnetId, public_ip: wantPip, admin_username: adminUser, admin_password: adminPass });
+    startVmDeploy({ vm_name: vmName, vm_size: vmSize, vm_generation: vmGen, image_index: imageIndex, subnet_id: subnetId, public_ip: wantPip, admin_username: adminUser, admin_password: adminPass, resource_group: targetRg, data_disks: disks });
   });
 }
 
@@ -441,12 +573,19 @@ function createDeployTracker(deployId, vmName) {
   const tracker = document.createElement("div");
   tracker.className = "deploy-tracker";
   tracker.dataset.deployId = deployId;
-  tracker.innerHTML = `<span class="deploy-tracker-dot"></span><span class="deploy-tracker-label">Creating ${_esc(vmName)}...</span>`;
+  tracker.innerHTML = `<span class="deploy-tracker-dot"></span><span class="deploy-tracker-label">Creating ${_esc(vmName)}...</span><button class="deploy-tracker-dismiss" title="Dismiss">✕</button>`;
   document.body.appendChild(tracker);
 
-  tracker.addEventListener("click", () => openDeployDetail(deployId, vmName));
+  let pollInterval = null;
 
-  const pollInterval = setInterval(async () => {
+  tracker.querySelector(".deploy-tracker-label").addEventListener("click", () => openDeployDetail(deployId, vmName));
+  tracker.querySelector(".deploy-tracker-dismiss").addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (pollInterval) clearInterval(pollInterval);
+    tracker.remove();
+  });
+
+  pollInterval = setInterval(async () => {
     try {
       const resp = await fetch(`/api/vm-create/${encodeURIComponent(deployId)}/status`, { headers: { "X-CSRF-Token": csrfToken() } });
       const status = await resp.json();
@@ -456,6 +595,7 @@ function createDeployTracker(deployId, vmName) {
 
       if (status.status === "succeeded") {
         clearInterval(pollInterval);
+        pollInterval = null;
         tracker.classList.add("deploy-tracker-done");
         tracker.querySelector(".deploy-tracker-dot").classList.add("dot-success");
         setNotice(`VM '${vmName}' deployed successfully.`);
@@ -463,6 +603,7 @@ function createDeployTracker(deployId, vmName) {
         if (refreshBtn) refreshDashboard(refreshBtn);
       } else if (status.status === "failed") {
         clearInterval(pollInterval);
+        pollInterval = null;
         tracker.classList.add("deploy-tracker-failed");
         tracker.querySelector(".deploy-tracker-dot").classList.add("dot-error");
         setNotice(`VM '${vmName}' deployment failed: ${status.error || "unknown error"}`, true);
@@ -478,6 +619,7 @@ function statusLabel(status, vmName) {
     case "queued": return `Queued: ${vmName}`;
     case "provisioning_ip": return `IP: ${vmName}...`;
     case "provisioning_nic": return `NIC: ${vmName}...`;
+    case "provisioning_disks": return `Disks: ${vmName}...`;
     case "provisioning_vm": return `VM: ${vmName}...`;
     case "succeeded": return `✓ ${vmName}`;
     case "failed": return `✗ ${vmName}`;
@@ -500,6 +642,7 @@ function openDeployDetail(deployId, vmName) {
       <div class="deploy-timeline" id="deploy-timeline-${deployId}">
         <div class="deploy-step step-pending" data-step="provisioning_ip">○ Public IP</div>
         <div class="deploy-step step-pending" data-step="provisioning_nic">○ Network interface</div>
+        <div class="deploy-step step-pending" data-step="provisioning_disks">○ Data disks</div>
         <div class="deploy-step step-pending" data-step="provisioning_vm">○ Virtual machine</div>
       </div>
       <div class="deploy-error" style="display:none"></div>
@@ -524,7 +667,7 @@ async function updateDeployDetail(deployId) {
     const timeline = document.getElementById(`deploy-timeline-${deployId}`);
     if (!timeline) return;
 
-    const steps = ["provisioning_ip", "provisioning_nic", "provisioning_vm"];
+    const steps = ["provisioning_ip", "provisioning_nic", "provisioning_disks", "provisioning_vm"];
     const currentIdx = steps.indexOf(status.status);
     const succeeded = status.status === "succeeded";
     const failed = status.status === "failed";

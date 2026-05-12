@@ -17,7 +17,7 @@ from flask import (
 )
 
 from .auth import AuthenticatedUser, AzureAuthError, AzureAuthService
-from .azure import AzureOperationError, AzureResourceService, VMRecord, VM_IMAGE_CATALOG, VM_SKU_CATALOG
+from .azure import AzureOperationError, AzureResourceService, VMRecord, VM_IMAGE_CATALOG, VM_SKU_CATALOG, DISK_TIER_CATALOG
 from .config import AppConfig
 from .storage import PersistentStateStore
 
@@ -78,9 +78,12 @@ def _serialize_vm(vm: VMRecord) -> dict[str, Any]:
 
 
 @bp.get("/")
-def index() -> str:
+def index() -> str | Response:
     settings = _store().load_settings()
     user = _current_user()
+    # If fully onboarded, go straight to the dashboard
+    if user and settings.get("subscription_id") and settings.get("resource_group"):
+        return redirect(url_for("main.dashboard"))
     return render_template(
         "index.html",
         auth_configured=_runtime().auth_configured,
@@ -286,12 +289,21 @@ def api_vm_create_options() -> Response:
         _require_user()
         tenant_id, subscription_id, resource_group = _require_scope()
         location = _azure().get_resource_group_location(subscription_id, resource_group, tenant_id=tenant_id)
-        vnets = _azure().list_vnets_and_subnets(subscription_id, resource_group, tenant_id=tenant_id)
+        resource_groups = _azure().list_resource_groups(subscription_id, tenant_id=tenant_id)
+        vnets = _azure().list_vnets_and_subnets(subscription_id, tenant_id=tenant_id)
+        settings = _store().load_settings()
         return jsonify({
             "images": VM_IMAGE_CATALOG,
             "skus": VM_SKU_CATALOG,
+            "disk_tiers": DISK_TIER_CATALOG,
             "vnets": vnets,
+            "resource_groups": [{"name": rg.name, "location": rg.location} for rg in resource_groups],
             "location": location,
+            "scope": {
+                "tenant_id": tenant_id or "",
+                "subscription_id": subscription_id,
+                "resource_group": resource_group,
+            },
         })
     except (AzureAuthError, AzureOperationError) as exc:
         return jsonify({"error": str(exc)}), HTTPStatus.BAD_REQUEST
@@ -313,6 +325,10 @@ def api_vm_create() -> Response:
         admin_username = str(payload.get("admin_username", "azureuser")).strip()
         admin_password = str(payload.get("admin_password", "")).strip()
         vm_generation = str(payload.get("vm_generation", "V2")).strip()
+        target_rg = str(payload.get("resource_group", "")).strip() or resource_group
+        data_disks = payload.get("data_disks", [])
+        if not isinstance(data_disks, list):
+            data_disks = []
 
         if not vm_name:
             raise AzureOperationError("VM name is required.")
@@ -326,12 +342,12 @@ def api_vm_create() -> Response:
             raise AzureOperationError("Invalid image selection.")
 
         image = VM_IMAGE_CATALOG[image_index]
-        location = _azure().get_resource_group_location(subscription_id, resource_group, tenant_id=tenant_id)
+        location = _azure().get_resource_group_location(subscription_id, target_rg, tenant_id=tenant_id)
 
         deploy_id = _azure().create_vm(
             tenant_id=tenant_id,
             subscription_id=subscription_id,
-            resource_group=resource_group,
+            resource_group=target_rg,
             location=location,
             vm_name=vm_name,
             vm_size=vm_size,
@@ -341,6 +357,7 @@ def api_vm_create() -> Response:
             admin_username=admin_username,
             admin_password=admin_password,
             vm_generation=vm_generation,
+            data_disks=data_disks,
         )
         return jsonify({"deploy_id": deploy_id})
     except (AzureAuthError, AzureOperationError) as exc:

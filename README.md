@@ -1,85 +1,91 @@
-# CloudPitty
+<p align="center">
+  <img src="cloudpitty/static/icons/logo-horizontal.png" alt="CloudPiTTy" width="420">
+</p>
 
-CloudPitty is a compact Flask-based Azure VM control panel with a cockpit-inspired UI. This PoC targets a single signed-in user, one active Azure subscription, and one active resource group.
+<p align="center">
+  <strong>Cockpit-style  VM flight deck.</strong>
+</p>
 
-## Current PoC scope
+<p align="center">
+  <a href="https://hub.docker.com/r/samuelmatildes/cloudpitty"><img src="https://img.shields.io/docker/v/samuelmatildes/cloudpitty?sort=semver&label=Docker%20Hub&color=d49400" alt="Docker Hub"></a>
+  <a href="https://github.com/samatild/CloudPiTTy/actions"><img src="https://img.shields.io/github/actions/workflow/status/samatild/CloudPiTTy/docker-publish.yml?label=Build&color=5b9a3c" alt="Build"></a>
+  <img src="https://img.shields.io/badge/platform-linux%2Famd64%20%7C%20arm64-1a1a1a" alt="Platform">
+</p>
 
-- Browser-based Azure SSO sign-in using MSAL interactive login
-- Persistent token cache and saved active subscription/resource group
-- Tenant-aware scope selection for multi-tenant Azure users
-- Azure VM dashboard for the selected resource group
-- VM actions: start, stop/deallocate, restart, refresh
-- Dockerized Gunicorn runtime for local desktop-style deployment
+---
 
-## Azure prerequisites
+## What is CloudPiTTy?
 
-No custom app registration is required for this PoC.
+CloudPiTTy is a lightweight, self-hosted Azure VM control panel built for engineers who just want to **start, stop, and manage VMs** without opening the Azure portal. It runs as a single Docker container, authenticates via browser-based Azure SSO, and presents a compact cockpit-style dashboard.
 
-CloudPitty uses Azure Identity's interactive browser credential. If `AZURE_CLIENT_ID` is not set, it falls back to Azure Identity's built-in development application for local browser sign-in.
+<p align="center">
+  <em>Sign in → pick your tenant/subscription/RG → fly.</em>
+</p>
 
-The browser is used for the interactive Microsoft sign-in experience and can benefit from an already signed-in Microsoft session, but the app's reusable token cache is stored by CloudPitty on the runtime side in `data/`.
+<p align="center">
+  <img src="demo.png" alt="CloudPiTTy Dashboard" width="900">
+</p>
 
-What the user still needs:
+---
 
-1. A user account with access to the target Azure subscription and resource group
-2. A machine/runtime that can launch a browser for the interactive sign-in step
-
-Set these values in `.env` or your container runtime:
-
-| Variable | Description |
-| --- | --- |
-| `AZURE_TENANT_ID` | Optional tenant ID override. Defaults to `organizations` |
-| `AZURE_CLIENT_ID` | Optional custom public client ID if you later add your own app registration |
-| `AZURE_AUTH_PORT` | Local callback port for the browser sign-in helper |
-| `CLOUDPITTY_LOG_LEVEL` | Set to `DEBUG` for detailed auth logging while troubleshooting |
-| `FLASK_SECRET_KEY` | Session signing key |
-| `CLOUDPITTY_APP_DATA` | Writable path for settings and token cache |
-
-## Local run without Docker
+## Quick start
 
 ```bash
-cp .env.example .env
-python3 -m pip install --user -r requirements.txt
-export $(grep -v '^#' .env | xargs)
-gunicorn --bind 0.0.0.0:8000 wsgi:app
+docker run -d \
+  --name cloudpitty \
+  -p 8000:8000 \
+  -v cloudpitty_data:/var/lib/cloudpitty \
+  samuelmatildes/cloudpitty:latest
 ```
 
-## Local run with Docker Compose
+Open **http://localhost:8000**, sign in with your Azure account, and select your scope.
+
+### Docker Compose
+
+```yaml
+services:
+  cloudpitty:
+    image: samuelmatildes/cloudpitty:latest
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/var/lib/cloudpitty
+```
 
 ```bash
-cp .env.example .env
-docker compose up --build
+docker compose up -d
 ```
 
-The app stores its persistent state in `./data` for local runs and mounts `./data` to `/var/lib/cloudpitty` when started via Compose.
+---
 
-## Scope selection
+## How it works
 
-CloudPitty now scopes the dashboard in this order:
+1. **Sign in** — CloudPiTTy opens a browser tab for Microsoft SSO. No custom Entra app registration needed.
+2. **Select scope** — Choose your tenant → subscription → resource group.
+3. **Fly** — The dashboard loads your VMs. Start, stop, restart, or create new ones.
 
-1. Tenant
-2. Subscription
-3. Resource group
+Auth tokens are cached locally so you stay signed in across restarts. The `data/` volume holds your session and scope preferences.
 
-This is important for accounts that can see subscriptions across multiple Microsoft Entra tenants.
+---
 
-## Sign-in behavior
 
-- Clicking **Sign in with Azure SSO** starts an interactive browser login on the machine running the Python process.
-- The acquired token cache is stored in CloudPitty's `data/` path so the selected user can keep using the dashboard across app restarts.
-- If `CLOUDPITTY_LOG_LEVEL=DEBUG`, the app logs the auth stages and token-acquisition failures without printing raw tokens.
-- This PoC is not browser-storage-based or serverless-auth in the strict sense; the browser provides SSO for the login prompt, while the Flask app keeps the durable token cache.
-- For the current no-app-registration PoC, host or WSL execution is the simplest path for the first login. A fully containerized browser-launch experience can depend on how the container runtime exposes the host browser.
+## Building from source
 
-## Project layout
+```bash
+git clone https://github.com/samatild/CloudPiTTy.git
+cd CloudPiTTy
+docker build -t cloudpitty .
+docker run -p 8000:8000 -v cloudpitty_data:/var/lib/cloudpitty cloudpitty
+```
 
-- `cloudpitty/` - Flask app package
-- `cloudpitty/templates/` - server-rendered UI
-- `cloudpitty/static/` - cockpit styling and dashboard interactions
-- `data/` - runtime state when mounted locally
+---
 
-## Notes
+## License
 
-- Token caching is file-based for the PoC so the runtime can keep the signed-in session context across restarts.
-- The built-in Azure Identity development client is appropriate for this PoC, but a production deployment should move to a dedicated Entra app registration.
-- VM status loading calls Azure instance view for each VM in the selected resource group, which is acceptable for a PoC but should be optimized later for larger fleets.
+MIT
+
+---
+
+<p align="center">
+  <sub>Built with ☕ and AI.</sub>
+</p>
