@@ -1,0 +1,360 @@
+from __future__ import annotations
+
+from http import HTTPStatus
+from typing import Any
+
+from flask import (
+    Blueprint,
+    Response,
+    current_app,
+    flash,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
+
+from .auth import AuthenticatedUser, AzureAuthError, AzureAuthService
+from .azure import AzureOperationError, AzureResourceService, VMRecord, VM_IMAGE_CATALOG, VM_SKU_CATALOG
+from .config import AppConfig
+from .storage import PersistentStateStore
+
+bp = Blueprint("main", __name__)
+
+
+def _runtime() -> AppConfig:
+    return current_app.extensions["cloudpitty.runtime"]
+
+
+def _store() -> PersistentStateStore:
+    return current_app.extensions["cloudpitty.store"]
+
+
+def _auth() -> AzureAuthService:
+    return current_app.extensions["cloudpitty.auth"]
+
+
+def _azure() -> AzureResourceService:
+    return current_app.extensions["cloudpitty.azure"]
+
+
+def _current_user() -> AuthenticatedUser | None:
+    user = session.get("user")
+    if user:
+        return AuthenticatedUser(
+            username=user["username"],
+            display_name=user["display_name"],
+        )
+    return _auth().get_cached_user()
+
+
+def _require_user() -> AuthenticatedUser:
+    user = _current_user()
+    if not user:
+        raise AzureAuthError("Sign in to Azure before using the dashboard.")
+    return user
+
+
+def _require_scope() -> tuple[str | None, str, str]:
+    settings = _store().load_settings()
+    tenant_id = settings.get("tenant_id")
+    subscription_id = settings.get("subscription_id")
+    resource_group = settings.get("resource_group")
+    if not subscription_id or not resource_group:
+        raise AzureOperationError("Choose a subscription and resource group first.")
+    return tenant_id, subscription_id, resource_group
+
+
+def _verify_csrf() -> None:
+    token = request.headers.get("X-CSRF-Token") or request.form.get("csrf_token")
+    if not token or token != session.get("_csrf_token"):
+        raise AzureOperationError("The request was rejected because the CSRF token was missing or invalid.")
+
+
+def _serialize_vm(vm: VMRecord) -> dict[str, Any]:
+    return vm.to_dict()
+
+
+@bp.get("/")
+def index() -> str:
+    settings = _store().load_settings()
+    user = _current_user()
+    return render_template(
+        "index.html",
+        auth_configured=_runtime().auth_configured,
+        user=user,
+        active_subscription=settings.get("subscription_id"),
+        active_resource_group=settings.get("resource_group"),
+    )
+
+
+@bp.get("/healthz")
+def healthz() -> Response:
+    return jsonify({"status": "ok"})
+
+
+@bp.get("/sw.js")
+def service_worker() -> Response:
+    """Serve the service worker from the root scope so the PWA covers all routes."""
+    return current_app.send_static_file("sw.js")
+
+
+@bp.get("/manifest.webmanifest")
+def pwa_manifest() -> Response:
+    """Serve PWA manifest from root path with correct MIME type."""
+    resp = current_app.send_static_file("icons/site.webmanifest")
+    resp.headers["Content-Type"] = "application/manifest+json"
+    return resp
+
+
+@bp.get("/auth/login")
+def login() -> Response:
+    current_app.logger.info("CloudPitty login requested")
+    try:
+        user = _auth().authenticate_interactively()
+    except AzureAuthError as exc:
+        current_app.logger.warning("CloudPitty login failed: %s", exc)
+        flash(str(exc), "error")
+        return redirect(url_for("main.index"))
+
+    session["user"] = {
+        "username": user.username,
+        "display_name": user.display_name,
+    }
+    current_app.logger.info("CloudPitty login succeeded for username=%s", user.username)
+    flash(f"Signed in as {user.display_name}.", "success")
+    return redirect(url_for("main.scope"))
+
+
+@bp.post("/auth/logout")
+def logout() -> Response:
+    try:
+        _verify_csrf()
+    except AzureOperationError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("main.index"))
+
+    _auth().sign_out()
+    session.pop("user", None)
+    current_app.logger.info("CloudPitty local sign-out completed")
+    flash("Signed out of the current web session.", "success")
+    return redirect(url_for("main.index"))
+
+
+@bp.get("/scope")
+def scope() -> str | Response:
+    try:
+        user = _require_user()
+        settings = _store().load_settings()
+        tenants = _azure().list_tenants()
+        tenant_ids = {tenant.id for tenant in tenants}
+        selected_tenant = request.args.get("tenant_id") or settings.get("tenant_id")
+        if selected_tenant not in tenant_ids:
+            selected_tenant = tenants[0].id if tenants else None
+
+        selected_subscription = request.args.get("subscription_id") or settings.get("subscription_id")
+        subscriptions = _azure().list_subscriptions(selected_tenant)
+        subscription_ids = {subscription.id for subscription in subscriptions}
+        if selected_subscription not in subscription_ids:
+            selected_subscription = None
+
+        selected_resource_group = request.args.get("resource_group") or settings.get("resource_group")
+        resource_groups = []
+        if selected_tenant and selected_subscription:
+            resource_groups = _azure().list_resource_groups(selected_subscription, tenant_id=selected_tenant)
+        resource_group_names = {resource_group.name for resource_group in resource_groups}
+        if selected_resource_group not in resource_group_names:
+            selected_resource_group = None
+
+        return render_template(
+            "scope.html",
+            user=user,
+            tenants=tenants,
+            subscriptions=subscriptions,
+            resource_groups=resource_groups,
+            selected_tenant=selected_tenant,
+            selected_subscription=selected_subscription,
+            selected_resource_group=selected_resource_group,
+        )
+    except (AzureAuthError, AzureOperationError) as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("main.index"))
+
+
+@bp.post("/scope")
+def save_scope() -> Response:
+    try:
+        _verify_csrf()
+        _require_user()
+        tenant_id = request.form.get("tenant_id", "").strip() or None
+        subscription_id = request.form.get("subscription_id", "").strip()
+        resource_group = request.form.get("resource_group", "").strip()
+        if not tenant_id or not subscription_id or not resource_group:
+            raise AzureOperationError("Choose a tenant, a subscription, and a resource group.")
+
+        settings = _store().load_settings()
+        settings["tenant_id"] = tenant_id
+        settings["subscription_id"] = subscription_id
+        settings["resource_group"] = resource_group
+        _store().save_settings(settings)
+        flash("Azure scope updated.", "success")
+        return redirect(url_for("main.dashboard"))
+    except (AzureAuthError, AzureOperationError) as exc:
+        flash(str(exc), "error")
+        return redirect(
+            url_for(
+                "main.scope",
+                tenant_id=request.form.get("tenant_id"),
+                subscription_id=request.form.get("subscription_id"),
+                resource_group=request.form.get("resource_group"),
+            )
+        )
+
+
+@bp.get("/dashboard")
+def dashboard() -> str | Response:
+    try:
+        user = _require_user()
+        tenant_id, subscription_id, resource_group = _require_scope()
+        resource_groups = _azure().list_resource_groups(subscription_id, tenant_id=tenant_id)
+        vms = _azure().list_vms(subscription_id, resource_group, tenant_id=tenant_id)
+        return render_template(
+            "dashboard.html",
+            user=user,
+            vms=vms,
+            tenant_id=tenant_id,
+            subscription_id=subscription_id,
+            resource_group=resource_group,
+            resource_groups=resource_groups,
+        )
+    except (AzureAuthError, AzureOperationError) as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("main.scope"))
+
+
+@bp.get("/api/vms")
+def api_list_vms() -> Response:
+    try:
+        _require_user()
+        tenant_id, subscription_id, resource_group = _require_scope()
+        rg_list = request.args.getlist("rg")
+        if not rg_list:
+            rg_list = [resource_group]
+        all_vms: list[VMRecord] = []
+        for rg in rg_list:
+            all_vms.extend(_azure().list_vms(subscription_id, rg, tenant_id=tenant_id))
+        all_vms.sort(key=lambda v: v.name.lower())
+        return jsonify(
+            {
+                "tenant_id": tenant_id,
+                "resource_group": resource_group,
+                "subscription_id": subscription_id,
+                "vms": [_serialize_vm(vm) for vm in all_vms],
+            }
+        )
+    except (AzureAuthError, AzureOperationError) as exc:
+        return jsonify({"error": str(exc)}), HTTPStatus.BAD_REQUEST
+
+
+@bp.post("/api/vms/<vm_name>/actions")
+def vm_action(vm_name: str) -> Response:
+    try:
+        _verify_csrf()
+        _require_user()
+        tenant_id, subscription_id, resource_group = _require_scope()
+        payload = request.get_json(silent=True) or {}
+        action = str(payload.get("action", "")).strip().lower()
+        if not action:
+            raise AzureOperationError("No VM action was provided.")
+
+        vm = _azure().run_vm_action(tenant_id, subscription_id, resource_group, vm_name, action)
+        return jsonify(
+            {
+                "message": f"{action.capitalize()} completed for {vm_name}.",
+                "vm": _serialize_vm(vm),
+            }
+        )
+    except (AzureAuthError, AzureOperationError) as exc:
+        return jsonify({"error": str(exc)}), HTTPStatus.BAD_REQUEST
+
+
+@bp.get("/api/vm-create/options")
+def api_vm_create_options() -> Response:
+    try:
+        _require_user()
+        tenant_id, subscription_id, resource_group = _require_scope()
+        location = _azure().get_resource_group_location(subscription_id, resource_group, tenant_id=tenant_id)
+        vnets = _azure().list_vnets_and_subnets(subscription_id, resource_group, tenant_id=tenant_id)
+        return jsonify({
+            "images": VM_IMAGE_CATALOG,
+            "skus": VM_SKU_CATALOG,
+            "vnets": vnets,
+            "location": location,
+        })
+    except (AzureAuthError, AzureOperationError) as exc:
+        return jsonify({"error": str(exc)}), HTTPStatus.BAD_REQUEST
+
+
+@bp.post("/api/vm-create")
+def api_vm_create() -> Response:
+    try:
+        _verify_csrf()
+        _require_user()
+        tenant_id, subscription_id, resource_group = _require_scope()
+        payload = request.get_json(silent=True) or {}
+
+        vm_name = str(payload.get("vm_name", "")).strip()
+        vm_size = str(payload.get("vm_size", "")).strip()
+        image_index = int(payload.get("image_index", 0))
+        subnet_id = str(payload.get("subnet_id", "")).strip()
+        want_pip = bool(payload.get("public_ip", False))
+        admin_username = str(payload.get("admin_username", "azureuser")).strip()
+        admin_password = str(payload.get("admin_password", "")).strip()
+        vm_generation = str(payload.get("vm_generation", "V2")).strip()
+
+        if not vm_name:
+            raise AzureOperationError("VM name is required.")
+        if not vm_size:
+            raise AzureOperationError("VM size is required.")
+        if not subnet_id:
+            raise AzureOperationError("Subnet is required.")
+        if not admin_password or len(admin_password) < 12:
+            raise AzureOperationError("Admin password must be at least 12 characters.")
+        if image_index < 0 or image_index >= len(VM_IMAGE_CATALOG):
+            raise AzureOperationError("Invalid image selection.")
+
+        image = VM_IMAGE_CATALOG[image_index]
+        location = _azure().get_resource_group_location(subscription_id, resource_group, tenant_id=tenant_id)
+
+        deploy_id = _azure().create_vm(
+            tenant_id=tenant_id,
+            subscription_id=subscription_id,
+            resource_group=resource_group,
+            location=location,
+            vm_name=vm_name,
+            vm_size=vm_size,
+            image=image,
+            subnet_id=subnet_id,
+            public_ip=want_pip,
+            admin_username=admin_username,
+            admin_password=admin_password,
+            vm_generation=vm_generation,
+        )
+        return jsonify({"deploy_id": deploy_id})
+    except (AzureAuthError, AzureOperationError) as exc:
+        return jsonify({"error": str(exc)}), HTTPStatus.BAD_REQUEST
+
+
+@bp.get("/api/vm-create/<deploy_id>/status")
+def api_vm_create_status(deploy_id: str) -> Response:
+    try:
+        _require_user()
+        _require_scope()
+        status = _azure().get_deployment_status(deploy_id)
+        if status is None:
+            return jsonify({"error": "Deployment not found."}), HTTPStatus.NOT_FOUND
+        return jsonify(status)
+    except (AzureAuthError, AzureOperationError) as exc:
+        return jsonify({"error": str(exc)}), HTTPStatus.BAD_REQUEST

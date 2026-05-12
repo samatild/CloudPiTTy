@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}CloudPitty | Scope{% endblock %}
+{% block content %}
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <p class="eyebrow">// nav.scope</p>
+        <h2>Target lock — two-stage</h2>
+      </div>
+      <div class="panel-meta">
+        <span class="indicator indicator-green"></span>
+        <span>{{ user.display_name }}</span>
+      </div>
+    </div>
+
+    <div class="scope-stage-grid">
+      <form method="get" action="{{ url_for('main.scope') }}" class="control-form">
+        <p class="eyebrow">Stage 1</p>
+        <h3 class="scope-stage-title">Tenant + Subscription</h3>
+
+        <label for="tenant_id">Tenant</label>
+        <select id="tenant_id" name="tenant_id">
+          <option value="">— select tenant —</option>
+          {% for tenant in tenants %}
+            <option value="{{ tenant.id }}" {% if tenant.id == selected_tenant %}selected{% endif %}>
+              {{ tenant.label }}
+            </option>
+          {% endfor %}
+        </select>
+
+        <label for="subscription_id">Subscription</label>
+        <select id="subscription_id" name="subscription_id">
+          <option value="">— select subscription —</option>
+          {% for subscription in subscriptions %}
+            <option value="{{ subscription.id }}" {% if subscription.id == selected_subscription %}selected{% endif %}>
+              {{ subscription.name }}
+            </option>
+          {% endfor %}
+        </select>
+
+        <div class="scope-actions">
+          <button type="submit" class="primary-button">▶ Continue</button>
+        </div>
+      </form>
+
+      <div class="control-form">
+        <p class="eyebrow">Stage 2</p>
+        <h3 class="scope-stage-title">Resource Group</h3>
+
+        {% if selected_tenant and selected_subscription %}
+          <div class="scope-summary">
+            <span>tenant: <strong>{{ selected_tenant }}</strong></span>
+            <span>sub: <strong>{{ selected_subscription }}</strong></span>
+          </div>
+
+          <form method="post" action="{{ url_for('main.save_scope') }}" class="scope-rg-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="tenant_id" value="{{ selected_tenant }}">
+            <input type="hidden" name="subscription_id" value="{{ selected_subscription }}">
+
+            <label for="resource_group">Resource Group</label>
+            <select id="resource_group" name="resource_group" required>
+              <option value="">— select RG —</option>
+              {% for resource_group in resource_groups %}
+                <option value="{{ resource_group.name }}" {% if resource_group.name == selected_resource_group %}selected{% endif %}>
+                  {{ resource_group.name }} ({{ resource_group.location }})
+                </option>
+              {% endfor %}
+            </select>
+
+            <div class="scope-actions">
+              <button type="submit" class="primary-button">◎ Lock scope</button>
+            </div>
+          </form>
+        {% else %}
+          <p class="panel-note">
+            ◌ Complete stage 1 to unlock RG selection.
+          </p>
+        {% endif %}
+      </div>
+    </div>
+  </section>
+{% endblock %}

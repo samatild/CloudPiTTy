@@ -1,0 +1,12 @@
+services:
+  cloudpitty:
+    build:
+      context: .
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      CLOUDPITTY_APP_DATA: /var/lib/cloudpitty
+    volumes:
+      - ./data:/var/lib/cloudpitty

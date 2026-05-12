@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}CloudPitty | Dashboard{% endblock %}
+{% block content %}
+  <section class="panel">
+    <div class="panel-heading">
+      <div>
+        <p class="eyebrow">Active deck</p>
+        <h2>{{ resource_group }}</h2>
+        <p class="panel-subtitle">sub: {{ subscription_id }}{% if tenant_id %} · tenant: {{ tenant_id }}{% endif %}</p>
+      </div>
+      <div class="toolbar">
+        <button type="button" class="secondary-button" id="create-vm-btn">+ Create VM</button>
+        <button type="button" class="secondary-button" id="toggle-edit-mode">⚙ Edit</button>
+        <button
+          type="button"
+          class="secondary-button"
+          id="refresh-dashboard"
+          data-refresh-url="{{ url_for('main.api_list_vms') }}"
+        >
+          ↻ Force status refresh
+        </button>
+        <div class="auto-refresh-control">
+          <label for="auto-refresh-select">Auto:</label>
+          <select id="auto-refresh-select">
+            <option value="0">Off</option>
+            <option value="15">15s</option>
+            <option value="30">30s</option>
+            <option value="60">1m</option>
+            <option value="120">2m</option>
+            <option value="300">5m</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    {# ── RG filter bar ── #}
+    {% if resource_groups %}
+      <div class="rg-filter-bar" id="rg-filter-bar" data-refresh-url="{{ url_for('main.api_list_vms') }}">
+        <span class="rg-filter-label">RG Filter:</span>
+        <div class="rg-filter-chips" id="rg-filter-chips">
+          {% for rg in resource_groups %}
+            <label class="rg-filter-chip">
+              <input type="checkbox" value="{{ rg.name }}" {% if rg.name == resource_group %}checked{% endif %}>
+              <span>{{ rg.name }}</span>
+            </label>
+          {% endfor %}
+        </div>
+        <div class="rg-filter-nav" id="rg-filter-nav">
+          <button type="button" id="rg-prev" class="rg-nav-btn">◀</button>
+          <span id="rg-page-info" class="rg-page-info"></span>
+          <button type="button" id="rg-next" class="rg-nav-btn">▶</button>
+        </div>
+      </div>
+    {% endif %}
+
+    {% if vms %}
+      <div class="vm-grid" id="vm-grid" data-page-size="8" data-tenant-id="{{ tenant_id }}">
+        {% for vm in vms %}
+          <article class="vm-card{% if loop.index > 8 %} vm-hidden{% endif %}" data-vm-name="{{ vm.name }}" data-vm-index="{{ loop.index0 }}" data-vm-rg="{{ vm.resource_group }}">
+            <div class="vm-card-header">
+              <div>
+                <p class="vm-name">{{ vm.name }}</p>
+                <p class="vm-meta">{{ vm.location }} · {{ vm.vm_size }} · {{ vm.provisioning_state }}</p>
+              </div>
+              <div class="vm-card-controls">
+                <button type="button" class="vm-hide-btn vm-edit-only" title="Hide this VM" data-vm-name="{{ vm.name }}">✕</button>
+                <span
+                  class="status-pill {% if vm.power_state.lower() in ['running', 'starting'] %}status-green{% elif vm.power_state.lower() == 'deallocated' %}status-red{% else %}status-amber{% endif %}"
+                  data-field="power-state"
+                >
+                  {{ vm.power_state }}
+                </span>
+              </div>
+            </div>
+
+            <div class="vm-details-block">
+              <div class="vm-detail-row">
+                <span class="vm-detail-label">Pvt IP</span>
+                <span class="vm-detail-value" data-field="private-ip">{{ vm.private_ip | default('—', true) }}</span>
+              </div>
+              <div class="vm-detail-row">
+                <span class="vm-detail-label">Pub IP</span>
+                <span class="vm-detail-value" data-field="public-ip">{{ vm.public_ip | default('—', true) }}</span>
+              </div>
+              <div class="vm-detail-row">
+                <span class="vm-detail-label">Net</span>
+                <span class="vm-detail-value" data-field="vnet-subnet">{{ vm.vnet_subnet | default('—', true) }}</span>
+              </div>
+              <div class="vm-detail-row">
+                <span class="vm-detail-label">Portal</span>
+                <span class="vm-detail-value">
+                  {% if vm.id %}
+                    <a href="https://portal.azure.com/#@{{ tenant_id }}/resource{{ vm.id }}" target="_blank" rel="noopener">Open ↗</a>
+                  {% else %}
+                    —
+                  {% endif %}
+                </span>
+              </div>
+            </div>
+
+            <div class="vm-actions">
+              <button type="button" class="action-button action-start"
+                data-action="start" data-url="{{ url_for('main.vm_action', vm_name=vm.name) }}">▶ Start</button>
+              <button type="button" class="action-button action-stop"
+                data-action="stop" data-url="{{ url_for('main.vm_action', vm_name=vm.name) }}">■ Stop</button>
+              <button type="button" class="action-button action-restart"
+                data-action="restart" data-url="{{ url_for('main.vm_action', vm_name=vm.name) }}">⟳ Restart</button>
+              <button type="button" class="action-button action-refresh"
+                data-action="refresh" data-url="{{ url_for('main.vm_action', vm_name=vm.name) }}">◉ Status</button>
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+
+      <div class="pagination-bar" id="pagination-bar"{% if vms | length <= 8 %} style="display:none"{% endif %}>
+          <button type="button" id="page-prev" disabled>◀ Prev</button>
+          <span class="pagination-info" id="page-info">Panel 1 / {{ ((vms | length - 1) // 8) + 1 }}</span>
+          <button type="button" id="page-next">Next ▶</button>
+        </div>
+    {% else %}
+      <div class="empty-state">
+        <span class="indicator indicator-amber"></span>
+        <p>No VMs found in this resource group.</p>
+      </div>
+    {% endif %}
+  </section>
+
+  {# ── Status footer ── #}
+  <footer class="status-footer" id="status-footer" aria-live="polite"></footer>
+{% endblock %}

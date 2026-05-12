@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}CloudPitty | Ready Room{% endblock %}
+{% block content %}
+  <section class="hero-panel">
+    <div class="hero-copy">
+      <p class="eyebrow">// sys.status</p>
+      <h2>Azure VM flight deck</h2>
+      <p>Compact cockpit for Azure VM ops. Dock it. Lock scope. Flip switches.</p>
+
+      <div class="status-strip">
+        <div class="indicator-tile">
+          <span class="indicator indicator-green"></span>
+          <span>SYS OK</span>
+        </div>
+        <div class="indicator-tile">
+          <span class="indicator indicator-green"></span>
+          <span>SSO RDY</span>
+        </div>
+        <div class="indicator-tile">
+          <span class="indicator {% if active_subscription and active_resource_group %}indicator-green{% else %}indicator-red{% endif %}"></span>
+          <span>{% if active_subscription and active_resource_group %}SCOPE LOCK{% else %}NO SCOPE{% endif %}</span>
+        </div>
+      </div>
+
+      <div class="hero-actions">
+        <a class="primary-button" href="{{ url_for('main.login') }}">
+          {% if user %}⟳ Switch ID{% else %}▶ Azure SSO{% endif %}
+        </a>
+        <a class="secondary-button" href="{{ url_for('main.scope') }}">◎ Scope</a>
+        <a class="secondary-button" href="{{ url_for('main.dashboard') }}">◈ Deck</a>
+      </div>
+    </div>
+
+    <aside class="instrument-cluster">
+      <div class="gauge">
+        <span class="gauge-label">Pilot</span>
+        <strong>{{ user.display_name if user else "—" }}</strong>
+      </div>
+      <div class="gauge">
+        <span class="gauge-label">Sub</span>
+        <strong>{{ active_subscription or "—" }}</strong>
+      </div>
+      <div class="gauge">
+        <span class="gauge-label">RG</span>
+        <strong>{{ active_resource_group or "—" }}</strong>
+      </div>
+    </aside>
+  </section>
+{% endblock %}

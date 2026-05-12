@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en" translate="no">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="google" content="notranslate">
+    <meta http-equiv="Content-Language" content="en">
+    <meta name="csrf-token" content="{{ csrf_token }}">
+    <meta name="theme-color" content="#d49400">
+    <meta name="msapplication-config" content="{{ url_for('static', filename='icons/browserconfig.xml') }}">
+    <title>{% block title %}CloudPitty{% endblock %}</title>
+
+    {# ── Brand icons ── #}
+    <link rel="icon" href="{{ url_for('static', filename='icons/favicon.ico') }}" sizes="any">
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='icons/icon.svg') }}">
+    <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='icons/favicon-32x32.png') }}">
+    <link rel="icon" type="image/png" sizes="16x16" href="{{ url_for('static', filename='icons/favicon-16x16.png') }}">
+    <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">
+
+    {# ── PWA manifest ── #}
+    <link rel="manifest" href="{{ url_for('main.pwa_manifest') }}">
+
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <script defer src="{{ url_for('static', filename='app.js') }}"></script>
+  </head>
+  <body data-csrf-token="{{ csrf_token }}">
+    <div class="shell-frame">
+      <header class="topbar">
+        <div class="topbar-drag-region"></div>
+        <div class="topbar-brand">
+          <img src="{{ url_for('static', filename='icons/icon-simplified.svg') }}" alt="" class="brand-icon">
+          <div>
+            <p class="eyebrow">// azure vm flight deck</p>
+            <h1 class="brand">CloudPiTTy</h1>
+          </div>
+        </div>
+        <nav class="topbar-actions">
+          <a href="{{ url_for('main.index') }}">Home</a>
+          <a href="{{ url_for('main.scope') }}">Scope</a>
+          <a href="{{ url_for('main.dashboard') }}">Deck</a>
+          {% if user %}
+            <form method="post" action="{{ url_for('main.logout') }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="link-button">✕ Sign out</button>
+            </form>
+          {% endif %}
+        </nav>
+        <button id="pwa-install-btn" class="pwa-install-btn" hidden>⬇ Install</button>
+      </header>
+
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          <section class="flash-stack">
+            {% for category, message in messages %}
+              <div class="flash flash-{{ category }}">{{ message }}</div>
+            {% endfor %}
+          </section>
+        {% endif %}
+      {% endwith %}
+
+      <main class="content">
+        {% block content %}{% endblock %}
+      </main>
+    </div>
+    <script>
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("{{ url_for('main.service_worker') }}", { scope: "/" });
+      }
+    </script>
+  </body>
+</html>
