@@ -4,6 +4,7 @@ services:
     restart: always
     ports:
       - "8000:8000"
+      - "8400:8400"  # Azure auth redirect callback
     env_file:
       - .env
     environment:

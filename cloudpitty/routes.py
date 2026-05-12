@@ -18,7 +18,7 @@ from flask import (
     url_for,
 )
 
-from .auth import AuthenticatedUser, AzureAuthError, AzureAuthService
+from .auth import AuthenticatedUser, AzureAuthError, AzureAuthService, RedirectAuthAttempt
 from .azure import AzureOperationError, AzureResourceService, VMRecord, VM_IMAGE_CATALOG, VM_SKU_CATALOG, DISK_TIER_CATALOG
 from .config import AppConfig
 from .storage import PersistentStateStore
@@ -27,6 +27,8 @@ bp = Blueprint("main", __name__)
 
 # In-memory store for background login attempts
 _login_attempts: dict[str, dict] = {}
+# In-memory store for redirect-based auth attempts
+_redirect_attempts: dict[str, RedirectAuthAttempt] = {}
 
 
 def _runtime() -> AppConfig:
@@ -121,90 +123,147 @@ def pwa_manifest() -> Response:
 def login() -> Response:
     current_app.logger.info("CloudPitty login requested")
 
-    # Try browser-based login first (works on desktop/local Docker)
     auth = _auth()
+
+    # --- Tier 1: direct browser auth (works on bare metal / desktop) ---
     try:
         credential = auth._build_credential(interactive=True)
         record = credential.authenticate(scopes=list(auth.config.azure_scopes))
         user = auth._finish_auth(credential, record)
+        session["user"] = {
+            "username": user.username,
+            "display_name": user.display_name,
+        }
+        current_app.logger.info("CloudPitty login succeeded (direct browser) for username=%s", user.username)
+        flash(f"Signed in as {user.display_name}.", "success")
+        return redirect(url_for("main.scope"))
     except Exception as exc:
-        # If browser fails (headless/container), start device-code flow in background
-        if any(msg in str(exc).lower() for msg in ("failed to open a browser", "no browser")):
-            current_app.logger.warning("No browser — starting background device-code login")
-            attempt_id = str(uuid.uuid4())
-            _login_attempts[attempt_id] = {"status": "pending", "message": None, "user": None, "error": None}
+        if not any(msg in str(exc).lower() for msg in ("failed to open a browser", "no browser")):
+            current_app.logger.warning("CloudPitty login failed: %s", exc)
+            flash(str(exc), "error")
+            return redirect(url_for("main.index"))
 
-            def _run_device_code(app_obj: Any) -> None:
-                with app_obj.app_context():
-                    try:
-                        user = auth._authenticate_device_code()
-                        _login_attempts[attempt_id]["user"] = {
-                            "username": user.username,
-                            "display_name": user.display_name,
-                        }
-                        _login_attempts[attempt_id]["status"] = "succeeded"
-                    except AzureAuthError as dc_exc:
-                        _login_attempts[attempt_id]["error"] = str(dc_exc)
-                        _login_attempts[attempt_id]["status"] = "failed"
+    # --- Tier 2: redirect auth (headless but user has a browser, e.g. Docker Desktop) ---
+    current_app.logger.info("No local browser — trying redirect-based auth")
+    attempt = auth.start_redirect_auth()
 
-            t = threading.Thread(target=_run_device_code, args=(current_app._get_current_object(),), daemon=True)
-            t.start()
+    if attempt.auth_url and attempt.status == "pending":
+        attempt_id = str(uuid.uuid4())
+        _redirect_attempts[attempt_id] = attempt
+        current_app.logger.info("Redirect auth started, sending user to Azure login (attempt=%s)", attempt_id)
+        return render_template(
+            "login_wait.html",
+            attempt_id=attempt_id,
+            mode="redirect",
+            auth_url=attempt.auth_url,
+            device_code_message=None,
+        )
 
-            # Wait briefly for the device-code prompt to be generated
-            t.join(timeout=5)
-            device_msg = getattr(auth, "_last_device_code_message", None)
-            _login_attempts[attempt_id]["message"] = device_msg
+    # --- Tier 3: device code (true headless, no browser reachable) ---
+    current_app.logger.warning("Redirect auth unavailable — falling back to device-code flow")
+    attempt_id = str(uuid.uuid4())
+    _login_attempts[attempt_id] = {"status": "pending", "message": None, "user": None, "error": None}
 
-            return redirect(url_for("main.login_wait", attempt_id=attempt_id))
+    def _run_device_code(app_obj: Any) -> None:
+        with app_obj.app_context():
+            try:
+                user = auth._authenticate_device_code()
+                _login_attempts[attempt_id]["user"] = {
+                    "username": user.username,
+                    "display_name": user.display_name,
+                }
+                _login_attempts[attempt_id]["status"] = "succeeded"
+            except AzureAuthError as dc_exc:
+                _login_attempts[attempt_id]["error"] = str(dc_exc)
+                _login_attempts[attempt_id]["status"] = "failed"
 
-        current_app.logger.warning("CloudPitty login failed: %s", exc)
-        flash(str(exc), "error")
-        return redirect(url_for("main.index"))
+    t = threading.Thread(target=_run_device_code, args=(current_app._get_current_object(),), daemon=True)
+    t.start()
 
-    session["user"] = {
-        "username": user.username,
-        "display_name": user.display_name,
-    }
-    current_app.logger.info("CloudPitty login succeeded for username=%s", user.username)
-    flash(f"Signed in as {user.display_name}.", "success")
-    return redirect(url_for("main.scope"))
+    # Wait briefly for the device-code prompt to be generated
+    t.join(timeout=5)
+    device_msg = getattr(auth, "_last_device_code_message", None)
+    _login_attempts[attempt_id]["message"] = device_msg
+
+    return render_template(
+        "login_wait.html",
+        attempt_id=attempt_id,
+        mode="device_code",
+        auth_url=None,
+        device_code_message=device_msg,
+    )
 
 
 @bp.get("/auth/login/wait/<attempt_id>")
 def login_wait(attempt_id: str) -> str | Response:
+    # Check redirect attempts first, then device-code attempts
+    if attempt_id in _redirect_attempts:
+        attempt = _redirect_attempts[attempt_id]
+        return render_template(
+            "login_wait.html",
+            attempt_id=attempt_id,
+            mode="redirect",
+            auth_url=attempt.auth_url,
+            device_code_message=None,
+        )
+
     attempt = _login_attempts.get(attempt_id)
     if not attempt:
         flash("Login session expired.", "error")
         return redirect(url_for("main.index"))
-    return render_template("login_wait.html", attempt_id=attempt_id, device_code_message=attempt.get("message"))
+    return render_template(
+        "login_wait.html",
+        attempt_id=attempt_id,
+        mode="device_code",
+        auth_url=None,
+        device_code_message=attempt.get("message"),
+    )
 
 
 @bp.get("/api/auth/login/<attempt_id>/status")
 def login_status(attempt_id: str) -> Response:
-    attempt = _login_attempts.get(attempt_id)
-    if not attempt:
+    # --- Redirect auth attempts ---
+    if attempt_id in _redirect_attempts:
+        attempt = _redirect_attempts[attempt_id]
+        if attempt.status == "succeeded" and attempt.user:
+            session["user"] = {
+                "username": attempt.user.username,
+                "display_name": attempt.user.display_name,
+            }
+            flash(f"Signed in as {attempt.user.display_name}.", "success")
+            _redirect_attempts.pop(attempt_id, None)
+            return jsonify({"status": "succeeded", "redirect": url_for("main.scope")})
+        if attempt.status == "failed":
+            error = attempt.error or "Browser authentication failed"
+            _redirect_attempts.pop(attempt_id, None)
+            return jsonify({"status": "failed", "error": error})
+        return jsonify({"status": "pending", "message": "Waiting for Azure sign-in to complete..."})
+
+    # --- Device-code attempts ---
+    attempt_dc = _login_attempts.get(attempt_id)
+    if not attempt_dc:
         return jsonify({"status": "expired"}), HTTPStatus.NOT_FOUND
 
     # Refresh device-code message if it arrived after redirect
-    if not attempt.get("message"):
+    if not attempt_dc.get("message"):
         auth = _auth()
         msg = getattr(auth, "_last_device_code_message", None)
         if msg:
-            attempt["message"] = msg
+            attempt_dc["message"] = msg
 
-    if attempt["status"] == "succeeded":
-        user_data = attempt["user"]
+    if attempt_dc["status"] == "succeeded":
+        user_data = attempt_dc["user"]
         session["user"] = user_data
         flash(f"Signed in as {user_data['display_name']}.", "success")
         _login_attempts.pop(attempt_id, None)
         return jsonify({"status": "succeeded", "redirect": url_for("main.scope")})
 
-    if attempt["status"] == "failed":
-        error = attempt.get("error", "Unknown error")
+    if attempt_dc["status"] == "failed":
+        error = attempt_dc.get("error", "Unknown error")
         _login_attempts.pop(attempt_id, None)
         return jsonify({"status": "failed", "error": error})
 
-    return jsonify({"status": "pending", "message": attempt.get("message")})
+    return jsonify({"status": "pending", "message": attempt_dc.get("message")})
 
 
 @bp.post("/auth/logout")
@@ -257,7 +316,11 @@ def scope() -> str | Response:
             selected_subscription=selected_subscription,
             selected_resource_group=selected_resource_group,
         )
-    except (AzureAuthError, AzureOperationError) as exc:
+    except AzureAuthError as exc:
+        session.pop("user", None)
+        flash(str(exc), "error")
+        return redirect(url_for("main.index"))
+    except AzureOperationError as exc:
         flash(str(exc), "error")
         return redirect(url_for("main.index"))
 
@@ -308,7 +371,11 @@ def dashboard() -> str | Response:
             resource_group=resource_group,
             resource_groups=resource_groups,
         )
-    except (AzureAuthError, AzureOperationError) as exc:
+    except AzureAuthError as exc:
+        session.pop("user", None)
+        flash(str(exc), "error")
+        return redirect(url_for("main.index"))
+    except AzureOperationError as exc:
         flash(str(exc), "error")
         return redirect(url_for("main.scope"))
 

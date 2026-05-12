@@ -16,6 +16,6 @@ ENV CLOUDPITTY_APP_DATA=/var/lib/cloudpitty \
 
 RUN mkdir -p /var/lib/cloudpitty
 
-EXPOSE 8000
+EXPOSE 8000 8400
 
 CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "4", "wsgi:app"]

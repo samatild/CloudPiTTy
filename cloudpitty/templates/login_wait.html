@@ -5,17 +5,25 @@
     <div class="panel-heading">
       <div>
         <p class="eyebrow">// authentication</p>
-        <h2>Device Code Sign-In</h2>
+        <h2>{% if mode == 'redirect' %}Browser Sign-In{% else %}Device Code Sign-In{% endif %}</h2>
       </div>
     </div>
 
     <div class="device-code-box" id="device-code-box">
-      {% if device_code_message %}
-        <p class="device-code-msg" id="device-code-msg">{{ device_code_message }}</p>
+      {% if mode == 'redirect' %}
+        <p class="device-code-msg" id="device-code-msg">
+          Sign in with your Azure account. If the page didn't open automatically,
+          <a href="{{ auth_url }}" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:underline">click here</a>.
+        </p>
+        <p class="device-code-hint">Complete the sign-in in the Azure tab, then this page will redirect automatically.</p>
       {% else %}
-        <p class="device-code-msg" id="device-code-msg">Generating device code — please wait...</p>
+        {% if device_code_message %}
+          <p class="device-code-msg" id="device-code-msg">{{ device_code_message }}</p>
+        {% else %}
+          <p class="device-code-msg" id="device-code-msg">Generating device code — please wait...</p>
+        {% endif %}
+        <p class="device-code-hint">Complete the sign-in in your browser, then this page will redirect automatically.</p>
       {% endif %}
-      <p class="device-code-hint">Complete the sign-in in your browser, then this page will redirect automatically.</p>
       <div class="device-code-spinner" id="device-code-spinner">
         <span class="spinner-dot"></span>
         <span>Waiting for authentication...</span>
@@ -26,15 +34,26 @@
   <script>
     (function () {
       const attemptId = {{ attempt_id | tojson }};
+      const mode = {{ mode | tojson }};
+      const authUrl = {{ (auth_url or '') | tojson }};
       const msgEl = document.getElementById("device-code-msg");
       const spinnerEl = document.getElementById("device-code-spinner");
+
+      // For redirect mode, open the Azure login in a new tab automatically
+      if (mode === "redirect" && authUrl) {
+        const popup = window.open(authUrl, "_blank");
+        if (!popup) {
+          // Pop-up blocked — user will use the manual link
+          console.warn("Pop-up blocked; user must click the sign-in link manually.");
+        }
+      }
 
       const poll = setInterval(async () => {
         try {
           const resp = await fetch(`/api/auth/login/${encodeURIComponent(attemptId)}/status`);
           const data = await resp.json();
 
-          if (data.message && msgEl) {
+          if (data.message && msgEl && mode !== "redirect") {
             msgEl.textContent = data.message;
           }
 

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+import threading
+import webbrowser
+from dataclasses import dataclass, field
 
 from azure.core.credentials import AccessToken, TokenCredential
 from azure.core.exceptions import ClientAuthenticationError
@@ -17,6 +19,34 @@ from .config import ARM_SCOPE, AppConfig
 from .storage import PersistentStateStore
 
 _HEADLESS_ERRORS = ("failed to open a browser", "no browser")
+
+
+def _make_all_interfaces_server_class():
+    """Build a server class that binds to 0.0.0.0 so Docker port mapping works.
+
+    The Azure Identity redirect server normally binds to ``localhost``
+    (127.0.0.1) which is unreachable through Docker's port forwarding.
+    This wrapper keeps the redirect URI as ``http://localhost:PORT`` for Azure
+    but binds the socket to ``0.0.0.0`` so the callback arrives.
+    """
+    from azure.identity._internal.auth_code_redirect_handler import AuthCodeRedirectServer
+
+    class _AllInterfacesServer(AuthCodeRedirectServer):
+        def __init__(self, hostname: str, port: int, timeout: int) -> None:
+            super().__init__("0.0.0.0", port, timeout)
+
+    return _AllInterfacesServer
+
+
+@dataclass
+class RedirectAuthAttempt:
+    """Tracks a redirect-based browser auth attempt."""
+    auth_url: str | None = None
+    url_ready: threading.Event = field(default_factory=threading.Event)
+    completed: threading.Event = field(default_factory=threading.Event)
+    status: str = "pending"  # pending | succeeded | failed
+    user: AuthenticatedUser | None = None
+    error: str | None = None
 
 
 class AzureAuthError(RuntimeError):
@@ -62,6 +92,55 @@ class AzureAuthService:
             raise AzureAuthError(str(exc)) from exc
 
         return self._finish_auth(credential, record)
+
+    def start_redirect_auth(self) -> RedirectAuthAttempt:
+        """Start browser auth with URL capture for headless environments.
+
+        Intercepts ``webbrowser.open`` so the auth URL is captured rather than
+        opened locally.  The caller should redirect the user's browser to the
+        captured URL.  The credential's built-in redirect server will handle the
+        callback, and the attempt object tracks progress.
+        """
+        attempt = RedirectAuthAttempt()
+        credential = self._build_credential(interactive=True, bind_all_interfaces=True)
+        scopes = list(self.config.azure_scopes)
+        original_open = webbrowser.open
+
+        def _capture_open(url: str, *args: object, **kwargs: object) -> bool:
+            attempt.auth_url = url
+            attempt.url_ready.set()
+            self.logger.info("Captured Azure auth redirect URL (length=%d)", len(url))
+            return True  # pretend the browser opened
+
+        def _run_auth() -> None:
+            try:
+                record = credential.authenticate(scopes=scopes)
+                user = self._finish_auth(credential, record)
+                attempt.user = user
+                attempt.status = "succeeded"
+                self.logger.info("Redirect-based browser auth succeeded for %s", user.username)
+            except Exception as exc:
+                attempt.error = str(exc)
+                attempt.status = "failed"
+                self.logger.warning("Redirect-based browser auth failed: %s", exc)
+            finally:
+                webbrowser.open = original_open
+                attempt.completed.set()
+
+        # Patch webbrowser.open BEFORE starting the thread
+        webbrowser.open = _capture_open
+
+        thread = threading.Thread(target=_run_auth, daemon=True)
+        thread.start()
+
+        # Wait for the URL to be captured (should happen within seconds)
+        if not attempt.url_ready.wait(timeout=15):
+            webbrowser.open = original_open
+            attempt.status = "failed"
+            attempt.error = "Timed out waiting for Azure auth URL"
+            self.logger.warning("Redirect auth: timed out waiting for URL capture")
+
+        return attempt
 
     def _authenticate_device_code(self) -> AuthenticatedUser:
         cache_options = TokenCachePersistenceOptions(
@@ -161,7 +240,7 @@ class AzureAuthService:
         self.logger.info("Clearing CloudPitty local auth state")
         self.store.clear_auth_state()
 
-    def _build_credential(self, interactive: bool) -> InteractiveBrowserCredential:
+    def _build_credential(self, interactive: bool, bind_all_interfaces: bool = False) -> InteractiveBrowserCredential:
         cache_options = TokenCachePersistenceOptions(
             name="cloudpitty",
             allow_unencrypted_storage=True,
@@ -174,6 +253,11 @@ class AzureAuthService:
             "timeout": 300,
             "additionally_allowed_tenants": ["*"],
         }
+
+        if bind_all_interfaces:
+            credential_kwargs["_server_class"] = _make_all_interfaces_server_class()
+            credential_kwargs["redirect_uri"] = f"http://localhost:{self.config.azure_auth_port}"
+
         if record is not None:
             credential_kwargs["authentication_record"] = record
         else:
@@ -185,10 +269,10 @@ class AzureAuthService:
                 credential_kwargs["client_id"] = self.config.azure_client_id
 
         self.logger.debug(
-            "Building InteractiveBrowserCredential interactive=%s has_record=%s client_override=%s additional_tenants=*",
+            "Building InteractiveBrowserCredential interactive=%s has_record=%s bind_all=%s additional_tenants=*",
             interactive,
             record is not None,
-            bool(self.config.azure_client_id),
+            bind_all_interfaces,
         )
         return InteractiveBrowserCredential(**credential_kwargs)
 
