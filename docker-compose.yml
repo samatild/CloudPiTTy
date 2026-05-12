@@ -1,7 +1,7 @@
 services:
   cloudpitty:
-    build:
-      context: .
+    image: samuelmatildes/cloudpitty:latest
+    restart: always
     ports:
       - "8000:8000"
     env_file:
